@@ -64,6 +64,31 @@ function httpGetJSON(path) {
 }
 
 let targetList = [];
+/** 编辑器 CDP 是否可达：null=还没探过，true/false=最近一次探测结果 */
+let editorReachable = null;
+let lastEditorError = '';
+
+const EDITOR_RESTART_HINT =
+  '            → 这个端口不在，代理就没有任何 target 可暴露，VSCode 会一直等到超时。\n' +
+  '            → 修法：完全退出 Cocos Creator，再用下面的命令重启（Dashboard「启动选项」里也配上同样的参数）：\n' +
+  '              /Applications/Cocos/Creator/2.4.15/CocosCreator.app/Contents/MacOS/CocosCreator \\\n' +
+  '                --path "<工程目录>" --remote-debugging-port=' + SRC_PORT + ' --inspect=5858';
+
+/** 编辑器 9222 掉线不会有任何事件通知，只能靠探测结果自己记账，并且只在状态翻转时打日志 */
+function noteEditorHealth(ok, err) {
+  if (ok && err) lastEditorError = err;
+  if (editorReachable !== ok) {
+    editorReachable = ok;
+    if (ok) {
+      console.error('[cdp-bridge] ✓ 编辑器 CDP 已恢复 (' + SRC_HOST + ':' + SRC_PORT + ')，当前可见 target ' + targetList.length + ' 个');
+    } else {
+      lastEditorError = err || lastEditorError || 'connection refused';
+      console.error('[cdp-bridge] ⚠ 编辑器 CDP 不可达 (' + SRC_HOST + ':' + SRC_PORT + ')：' + lastEditorError + '\n' + EDITOR_RESTART_HINT);
+    }
+  } else if (!ok && err) {
+    lastEditorError = err;
+  }
+}
 
 function exposed(t) {
   if (!FILTER) return true;
@@ -71,7 +96,14 @@ function exposed(t) {
 }
 
 async function refreshTargets() {
-  const list = await httpGetJSON('/json/list');
+  let list;
+  try {
+    list = await httpGetJSON('/json/list');
+  } catch (err) {
+    noteEditorHealth(false, err && err.message);
+    throw err;
+  }
+  noteEditorHealth(true);
   targetList = Array.isArray(list) ? list.filter(exposed) : [];
   return targetList;
 }
@@ -328,6 +360,10 @@ const server = http.createServer(async (req, res) => {
       'V8-Version': v['V8-Version'] || '',
       'WebKit-Version': v['WebKit-Version'] || '',
       'webSocketDebuggerUrl': 'ws://127.0.0.1:' + server.address().port + '/devtools/browser/bridge',
+      // 给 cdp-doctor / 人工排查用：一眼看出是"编辑器没开端口"还是"预览没起来"
+      'bridge.editorReachable': editorReachable === true,
+      'bridge.targetCount': targetList.length,
+      'bridge.editorError': editorReachable === false ? lastEditorError : '',
     });
     return;
   }
@@ -358,6 +394,25 @@ wss.on('connection', (ws, req) => {
   const url = req.url || '';
   log('客户端接入:', url);
 
+  // 客户端连上却看不到任何 target 时，把原因直接说出来（否则 js-debug 只会静静干等）
+  if (!url.startsWith('/devtools/page/')) {
+    refreshTargets()
+      .catch(() => null)
+      .then(() => {
+        if (targetList.length) {
+          log('✓ 客户端已接入，当前可见 target ' + targetList.length + ' 个');
+        } else {
+          console.error(
+            '[cdp-bridge] ⚠ 客户端已接入，但当前没有可见 target：' +
+            (editorReachable === false
+              ? '编辑器 ' + SRC_HOST + ':' + SRC_PORT + ' 不可达'
+              : '预览面板可能还没打开游戏画面') +
+            ' —— js-debug 会在此挂起，直到目标出现'
+          );
+        }
+      });
+  }
+
   if (url.startsWith('/devtools/page/')) {
     // 直连某个 target（手工工具用），直接透传
     const targetId = url.slice('/devtools/page/'.length);
@@ -369,7 +424,7 @@ wss.on('connection', (ws, req) => {
       upstream.on('message', (d) => { if (ws.readyState === 1) ws.send(d.toString()); });
       upstream.on('close', () => { try { ws.close(); } catch (e) { } });
       ws.on('close', () => { try { upstream.close(); } catch (e) { } });
-    });
+    }).catch(() => { try { ws.close(); } catch (e) { } });
     return;
   }
 
@@ -382,9 +437,10 @@ wss.on('connection', (ws, req) => {
 
 server.on('error', (err) => {
   if (err && err.code === 'EADDRINUSE') {
-    log('端口 ' + PORT + ' 已被占用（大概已经有一个代理在跑），本进程空转，可以直接按 F5');
-    log('代理已启动（复用已存在的实例）');
-    setInterval(() => {}, 1 << 30); // 保活，避免 VS Code 的 preLaunchTask 以为任务已结束
+    log('端口 ' + PORT + ' 已被占用（大概已经有一个常驻代理在跑），本进程空转，可以直接按 F5');
+    // ★ 就绪行必须走 stdout：常驻服务/任务的就绪判定两头都认，别只依赖 stderr
+    console.log('[cdp-bridge] 代理已启动（复用已存在的实例）');
+    setInterval(() => {}, 1 << 30); // 保活，避免拉起方以为进程已结束
     return;
   }
   log('监听失败:', err && err.message);
@@ -392,8 +448,16 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  log('代理已启动: 127.0.0.1:' + PORT + ' ← 编辑器 CDP 127.0.0.1:' + SRC_PORT + (FILTER ? '（过滤: ' + FILTER + '）' : ''));
+  // ★ 就绪行走 stdout（任务/服务的就绪判定、launchd 日志都更好用）
+  console.log('[cdp-bridge] 代理已启动: 127.0.0.1:' + PORT + ' ← 编辑器 CDP 127.0.0.1:' + SRC_PORT + (FILTER ? '（过滤: ' + FILTER + '）' : ''));
   refreshTargets()
     .then((list) => log('当前可见 target:', list.map((t) => (t.type === 'page' ? '' : '[' + t.type + '→page] ') + t.url).join(' | ') || '(无)'))
-    .catch((err) => log('读取编辑器 target 失败:', err.message, '（编辑器是否带 --remote-debugging-port 启动？）'));
+    .catch(() => { /* noteEditorHealth 已经打过诊断了 */ });
 });
+
+// ------------------------------------------------------------------ 健康探测
+// 编辑器重启 / 9222 掉线都不会通知我们，只能自己探；3s 一次本地 GET，成本可忽略。
+const healthTimer = setInterval(() => {
+  refreshTargets().catch(() => {});
+}, 3000);
+healthTimer.unref && healthTimer.unref();

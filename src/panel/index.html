@@ -1315,6 +1315,24 @@
                 pointerEvents: activeTab === 1 ? 'auto' : 'none',
                 opacity: activeTab === 1 ? 1 : 0
             }">
+                <!-- 调试让位条：内置 DevTools 是个 CDP 调试客户端，会和 VSCode 的 js-debug 抢同一个游戏页面 -->
+                <div
+                    style="flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: #252526; border-bottom: 1px solid #333; font-size: 12px; color: #ccc;">
+                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap;"
+                        title="VSCode 经 9223 代理调试游戏画面时勾选：断开内置 DevTools，避免两个调试客户端互相 pause/resume">
+                        <input type="checkbox" :checked="globalState.debugYield"
+                            @change="setDebugYield($event.target.checked)"
+                            style="cursor: pointer; margin: 0; accent-color: #1976d2;" />
+                        🎯 调试让位（给 VSCode 用）
+                    </label>
+                    <span v-if="globalState.debugYield" style="color: #e0a030; font-size: 11px; line-height: 1.4;">
+                        已断开内置 DevTools —— 刷新预览不会再连环断点；调试结束取消勾选即恢复
+                    </span>
+                    <span v-else style="color: #7a7a7a; font-size: 11px; line-height: 1.4;">
+                        VSCode 正在调试游戏画面时勾上
+                    </span>
+                </div>
+
                 <div v-if="globalState.devToolsError"
                     style="padding: 15px; background: #ffebee; color: #c62828; font-size: 13px; font-weight: bold; border-bottom: 1px solid #ffcdd2;">
                     ⚠️ DevTools 挂载异常: {{ globalState.devToolsError }}
@@ -1325,9 +1343,20 @@
                         在独立窗口中打开 DevTools</button>
                 </div>
 
+                <!-- 让位占位：此时内置 DevTools 已 closeDevTools()，不再有第二个调试客户端 -->
+                <div v-if="globalState.debugYield"
+                    style="width: 100%; flex: 1; background: #242424; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px; box-sizing: border-box; text-align: center;">
+                    <div style="color: #d0d0d0; font-size: 15px;">🎯 已让位给 VSCode 调试</div>
+                    <div style="color: #8a8a8a; font-size: 12px; line-height: 1.9; max-width: 430px;">
+                        内置 DevTools 已关闭。<br />
+                        DevTools 前端与 VSCode js-debug 是挂在同一个游戏页面上的两个 CDP 调试客户端，<br />
+                        同时存在时刷新预览会出现「断点 → 放开 → 断点」的连环停顿。<br />
+                        调试结束取消上方勾选即可恢复 DevTools。
+                    </div>
+                </div>
 
                 <!-- Phase 7: BrowserView 占位 div，BrowserView 将覆盖此区域 -->
-                <div ref="devtoolsView"
+                <div v-show="!globalState.debugYield" ref="devtoolsView"
                     style="width: 100%; flex: 1; background: #242424; display: flex; align-items: center; justify-content: center; color: #666; font-size: 13px;">
                     <span v-if="!globalState.devToolsError">DevTools 加载中...</span>
                 </div>

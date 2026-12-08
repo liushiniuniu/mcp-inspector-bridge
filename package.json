@@ -6,6 +6,9 @@
 	"main": "dist/main.js",
 	"scripts": {
 		"bridge": "node scripts/cdp-webview-bridge.js",
+		"bridge:doctor": "node scripts/cdp-doctor.js",
+		"bridge:install": "bash scripts/install-bridge-service.sh",
+		"bridge:uninstall": "bash scripts/install-bridge-service.sh uninstall",
 		"build": "tsc && esbuild src/probe/index.ts --bundle --outfile=dist/probe.js && esbuild src/mcp-client/index.ts --bundle --platform=node --outfile=dist/mcp-client/index.js",
 		"watch": "tsc -w & esbuild src/probe/index.ts --bundle --outfile=dist/probe.js --watch & esbuild src/mcp-client/index.ts --bundle --platform=node --outfile=dist/mcp-client/index.js --watch",
 		"check:account": "node scripts/check-account-login.js",

@@ -7,6 +7,13 @@ export const globalState = reactive({
     isFallbackMode: false as boolean,
     showFallbackWarning: false as boolean,
     devToolsError: null as string | null,
+    /**
+     * 调试让位：为 true 时主动关闭内置 DevTools。
+     * 内置 DevTools 前端本身是一个 CDP 调试客户端，与经 cdp-webview-bridge(9223) attach 的
+     * VSCode js-debug 挂在同一个游戏 webContents 上；两边都收 Debugger.paused 又都能 resume，
+     * 于是刷新预览后会出现「停一下→放一下」的连环断点与卡顿。
+     */
+    debugYield: false as boolean,
     nodeDetail: null as any,
     isGamePaused: false as boolean,
     // 账号自动登录（内嵌）：页面侧引擎的状态镜像 + 面板 UI 开关

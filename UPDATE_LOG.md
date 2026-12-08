@@ -1,5 +1,35 @@
 # 更新日志 (Update Log)
 
+## [Unreleased] - 2026-12-02
+
+### ⚡ 调试 attach 秒连：代理常驻 + 链路体检 + 去掉 preLaunchTask (Instant Attach)
+
+- **问题**：VSCode 点「Cocos 插件 · 游戏画面 7457 (attach :9223 走代理)」经常要等很久连不上，或者等很久弹出「仍要调试」才能连。
+- **实测定位**（本机）：
+  - 代理本身不慢 —— 假编辑器 + 真代理 + 假 js-debug 客户端端到端跑通，连上→`setDiscoverTargets`→`targetCreated`→`attachToTarget`→`Debugger.enable` 共 **14ms**。
+  - 真凶有两个：① **编辑器 9222 没在听**（进程参数里明明有 `--remote-debugging-port=9222`，`DevToolsActivePort` 也写着 9222，但端口已消失 → 多半是启动瞬间端口被占用，Chromium 静默失败且不重试）→ 代理对外暴露 0 个 target → js-debug 只能挂起等超时；② **`preLaunchTask: cdp-bridge`** 的「任务就绪判定 / 就绪超时 / 失败弹窗」会拖时间并弹「仍要调试」。
+- **方案**：
+  - 新增 `scripts/cdp-doctor.js`（`npm run bridge:doctor`）：3 秒内给出裁决「现在能不能连、卡在哪一环」，并在编辑器端口缺失时打印可直接复制的重启命令与常见原因。
+  - 新增 `scripts/install-bridge-service.sh`（`npm run bridge:install` / `bridge:uninstall`）：把代理装成 launchd 常驻服务（`RunAtLoad` + `KeepAlive`）。
+  - `.vscode/tasks.json`：`cdp-bridge` 任务改为 `runOn: folderOpen`（打开工作区即静默常驻）；新增 `cdp-doctor`、`cdp-bridge:install-service` 任务。
+  - `.vscode/launch.json`：**删除 attach 配置的 `preLaunchTask`** → F5 变成纯 attach，不再有就绪等待与「仍要调试」弹窗。
+- **代理加固**：就绪行改走 stdout（就绪判定/launchd 日志都更认）；新增编辑器可达性记账（只在状态翻转时打印一次诊断，不再每次刷屏）；3s 一次健康探测；`/json/version` 增加 `bridge.editorReachable` / `bridge.targetCount` / `bridge.editorError` 三个字段供体检脚本与人工排查；客户端接入时若无 target，直接打印原因（编辑器不可达 / 预览没打开），而不是让 js-debug 静静干等；补掉 `/devtools/page/` 分支的 unhandled rejection。
+- **验证**：`node --check` 通过；`npm run bridge:doctor` 在"9222 已消失"的真实故障态下正确给出 ❌ 与修法、并识别出代理本身健康；离线端到端测试测得 attach 全链路 14ms。
+
+## [Unreleased] - 2026-12-01
+
+### 🎯 调试让位：断开内置 DevTools，避免与 VSCode js-debug 抢同一个 target (Debug Yield)
+
+- **问题**：在面板里预览游戏、同时用 VSCode 经 `cdp-webview-bridge`（9223）调试时，只要右侧 DevTools 开着，刷新预览就会出现「断点 → 放开 → 断点 → 放开」的连环停顿，控制台刷满 `DevTools failed to load source map: Could not load content for data:...`。
+- **根因**：内嵌 DevTools 前端（`setDevToolsWebContents` + `openDevTools`）本身就构成一个 CDP 调试客户端，VSCode 的 js-debug 是第二个，两者挂在同一个游戏 webContents 上。CDP 的 Debugger 域状态按 target 全局共享（paused/resumed、断点集合、pauseOnExceptions），两边都能收到 `Debugger.paused`、也都能发 `Debugger.resume`；再叠加 js-debug 的 source-map 阻塞预算（`sourceMapMinPause` 1000ms / `sourceMapCumulativePause` 10000ms）与预览包内联的 **1526 份** base64 sourcemap（`__qc_bundle__.js` 约 63 MB），刷新后就是成串的暂停/放行。
+- **方案**：`store.ts` 新增 `globalState.debugYield`；`useDevTools.ts` 拆出 `attachDevTools()` / `detachDevTools()`（真正 `closeDevTools()` + 销毁托管 BrowserView），新增 `setDebugYield()` 并 watch 该状态；DevTools 页签顶部加「🎯 调试让位（给 VSCode 用）」勾选框与让位占位面板。状态写入 localStorage（`mcp-debug-yield`），面板重载后不会擅自把调试客户端挂回去。
+- **边界**：
+  - 只切 tab 不等于断开 —— 原 `removeBrowserView` 仅隐藏，DevTools 仍 attach 在游戏 webContents 上；本次改为真正的 `closeDevTools()`。
+  - `setDevToolsWebContents` 要求目标 webContents 未发生过导航，故恢复时**新建** BrowserView，不复用关闭前的那个。
+  - 让位期间 `openDevToolsExternal()`（独立窗口）与 `panel-show` 的重开逻辑一并拦截，避免又挂回第二个客户端。
+  - 只影响内置 DevTools；面板自身的 `Runtime` 日志监听（`cdp-log-listener`）不启用 Debugger 域，不参与抢断点。
+- **验证**：`npx tsc --noEmit` 通过；`npm run build` 通过（`dist/panel/composables/useDevTools.js` 已更新）。编辑器内行为需重载插件后在 DevTools 页签实测。
+
 ## [Unreleased] - 2026-11-27
 
 ### ⌨️ 预览区空白处按 R 刷新游戏视图 (Press R in Preview Blank Area to Reload)
