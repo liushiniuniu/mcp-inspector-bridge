@@ -48,6 +48,19 @@ module.exports = {
         }
 
 
+        // 录制分页：页面 → 主进程的点击标记直连通道（低延迟）
+        try {
+            const { ipcMain } = require('electron');
+            if (ipcMain && typeof ipcMain.on === 'function') {
+                ipcMain.on('mcp-inspector-bridge:record-event', (_evt: any, payload: any) => {
+                    try { require('./recorder/manager').onPageEvent(payload); } catch (e) { }
+                });
+                ipcMain.on('mcp-inspector-bridge:record-batch', (_evt: any, payload: any) => {
+                    try { require('./recorder/manager').handleBatch(payload); } catch (e) { }
+                });
+            }
+        } catch (e) { }
+
         // 立即进入激进的全天候日志监听器自动注入探测（用于彻底捕获极早期的报错）
         _logHeartbeatTimer = setInterval(async () => {
             try {
@@ -371,6 +384,67 @@ module.exports = {
             if (event.reply) event.reply(null, { success: true });
         },
 
+        // ---------------- 录制分页（点击 / 时间 / 网络） ----------------
+        'recorder-preflight'(event: any, args: any) {
+            try {
+                require('./recorder/manager').preflight(args && args.type).then((r: any) => {
+                    if (event.reply) event.reply(null, r);
+                }).catch((e: any) => { if (event.reply) event.reply(null, { error: 'PREFLIGHT_FAILED', message: e.message }); });
+            } catch (e: any) { if (event.reply) event.reply(null, { error: 'PREFLIGHT_FAILED', message: e.message }); }
+        },
+        'recorder-start'(event: any, args: any) {
+            try {
+                require('./recorder/manager').start(args || {}).then((r: any) => {
+                    if (event.reply) event.reply(null, r);
+                }).catch((e: any) => { if (event.reply) event.reply(null, { error: 'START_FAILED', message: e.message }); });
+            } catch (e: any) { if (event.reply) event.reply(null, { error: 'START_FAILED', message: e.message }); }
+        },
+        'recorder-stop'(event: any, args: any) {
+            try {
+                require('./recorder/manager').stop(args && args.reason || 'manual').then((r: any) => {
+                    if (event.reply) event.reply(null, r);
+                }).catch((e: any) => { if (event.reply) event.reply(e); });
+            } catch (e: any) { if (event.reply) event.reply(e); }
+        },
+        'recorder-takeover-confirm'(event: any) {
+            try {
+                require('./recorder/manager').confirmTakeover().then((r: any) => {
+                    if (event.reply) event.reply(null, r);
+                }).catch((e: any) => { if (event.reply) event.reply(null, { error: 'START_FAILED', message: e.message }); });
+            } catch (e: any) { if (event.reply) event.reply(null, { error: 'START_FAILED', message: e.message }); }
+        },
+        'recorder-cancel'(event: any) {
+            try { require('./recorder/manager').cancel(); } catch (e) { }
+            if (event.reply) event.reply(null, { ok: true });
+        },
+        'recorder-page-batch'(event: any, payload: any) {
+            try { require('./recorder/manager').handleBatch(payload); } catch (e) { }
+            if (event.reply) event.reply(null, { ok: true });
+        },
+        'recorder-page-event'(event: any, payload: any) {
+            try { require('./recorder/manager').onPageEvent(payload); } catch (e) { }
+            if (event.reply) event.reply(null, { ok: true });
+        },
+        'recorder-list'(event: any) {
+            try { if (event.reply) event.reply(null, { sessions: require('./recorder/manager').list() }); }
+            catch (e: any) { if (event.reply) event.reply(null, { sessions: [], error: e.message }); }
+        },
+        'recorder-detail'(event: any, args: any) {
+            try { if (event.reply) event.reply(null, require('./recorder/manager').detail(args.id, args.cpId)); }
+            catch (e: any) { if (event.reply) event.reply(null, { error: e.message }); }
+        },
+        'recorder-compare'(event: any, args: any) {
+            try { if (event.reply) event.reply(null, require('./recorder/manager').compare(args.a, args.b)); }
+            catch (e: any) { if (event.reply) event.reply(null, { error: e.message }); }
+        },
+        'recorder-delete'(event: any, args: any) {
+            try { if (event.reply) event.reply(null, require('./recorder/manager').remove(args.id, args.cpId)); }
+            catch (e: any) { if (event.reply) event.reply(null, { error: e.message }); }
+        },
+        'recorder-open-dir'(event: any) {
+            try { require('./recorder/manager').openDir(); if (event.reply) event.reply(null, { ok: true }); }
+            catch (e: any) { if (event.reply) event.reply(null, { error: e.message }); }
+        },
         'query-cdp-logs'(event: any, args: any) {
             // 懒启动 CDP 监听器（首次查询时自动 attach）
             async function handle() {

@@ -15,6 +15,8 @@
  */
 declare const Editor: any;
 
+import { findPreviewTarget, ensureAttached, getLastAttachError, enableDomain, on as onCdpEvent, onDetach, getTarget } from './cdp-session';
+
 /** 单条日志条目 */
 export interface CdpLogEntry {
     type: string;          // "log" | "warn" | "error"
@@ -178,6 +180,25 @@ const INJECTION_SCRIPT = `
 /**
  * 初始化日志监听器（幂等 — 重复调用安全）
  */
+let _detachSubscribed = false;
+
+/** CDP 会话被外部 detach（打开 DevTools / VSCode 抢占）时降级到注入方案 */
+function subscribeDetachFallback(): void {
+    if (_detachSubscribed) return;
+    _detachSubscribed = true;
+    onDetach((reason: string) => {
+        if (!_useCdp) return;
+        Editor.log(`[CDP Log] Debugger 被外部 detach (${reason})，降级到注入方案`);
+        _useCdp = false;
+        _useInjection = true;
+        try {
+            if (targetWC && !(targetWC.isDestroyed && targetWC.isDestroyed())) {
+                targetWC.executeJavaScript(INJECTION_SCRIPT).catch(() => {});
+            }
+        } catch (e) { }
+    });
+}
+
 export async function initCdpLogListener(silent = false): Promise<boolean> {
     if (listening && targetWC && !targetWC.isDestroyed()) return true;
     if (listening && (!targetWC || targetWC.isDestroyed?.())) {
@@ -187,63 +208,29 @@ export async function initCdpLogListener(silent = false): Promise<boolean> {
     }
 
     try {
-        const { webContents } = require('electron');
-        const all = webContents.getAllWebContents();
-
-        const urls = all.map((w: any) => ({
-            url: w.getURL(),
-            id: w.id,
-            type: w.getType?.(),
-            destroyed: w.isDestroyed?.(),
-        }));
-        if (!silent) Editor.log(`[CDP Log] 扫描到 ${all.length} 个 WebContents: ${JSON.stringify(urls)}`);
-
-        // 查找预览游戏页面
-        const game = all.find((w: any) => {
-            const u = w.getURL();
-            if (!u || w.isDestroyed?.()) return false;
-            if (u.includes('inspector') || u.startsWith('chrome-extension') || u === 'about:blank') return false;
-            return /https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(u);
-        });
+        const game = findPreviewTarget();
 
         if (!game) {
             if (!silent) Editor.log('[CDP Log] 未找到匹配的预览页面 WebContents');
             return false;
         }
 
-        if (!silent) Editor.log(`[CDP Log] ✓ 找到目标: id=${game.id} type=${game.getType?.()} url=${game.getURL().slice(0, 120)}`);
+        if (!silent) Editor.log(`[CDP Log] ✓ 找到目标: id=${game.id} type=${game.getType?.()} url=${String(game.getURL()).slice(0, 120)}`);
         targetWC = game;
 
         const wcType = game.getType?.() || 'unknown';
 
         if (wcType === 'webview') {
-            // ★ Webview 模式: CDP debugger 优先 + 注入降级
+            // ★ Webview 模式: 复用 cdp-session（与录制共用同一次 attach）
             try {
-                // 尝试通过 CDP debugger 附加（零侵入，无源归属问题）
-                if (!silent) Editor.log('[CDP Log] 尝试 CDP debugger 附加到 webview...');
-
-                (game as any).debugger.attach(CDP_PROTOCOL_VERSION);
-                await (game as any).debugger.sendCommand('Runtime.enable');
-
-                // 注册 CDP 事件监听
-                (game as any).debugger.on('message', (_ev: any, method: string, params: any) => {
-                    if (method === 'Runtime.consoleAPICalled') {
-                        handleCdpConsoleEvent(params);
-                    }
-                });
-
-                // 监听 debugger 被外部 detach（如用户打开 DevTools）
-                (game as any).debugger.on('detach', (_ev: any, reason: string) => {
-                    if (!silent) Editor.log(`[CDP Log] Debugger 被外部 detach (${reason})，降级到注入方案`);
-                    _useCdp = false;
-                    _useInjection = true;
-                    // 尝试注入作为补救
-                    game.executeJavaScript(INJECTION_SCRIPT).catch(() => {});
-                });
-
+                if (!silent) Editor.log('[CDP Log] 尝试附加/复用 CDP 会话...');
+                if (!ensureAttached()) throw (getLastAttachError() || new Error('attach failed'));
+                await enableDomain('Runtime');
+                onCdpEvent('Runtime.consoleAPICalled', handleCdpConsoleEvent);
+                subscribeDetachFallback();
                 _useCdp = true;
                 _useInjection = false;
-                if (!silent) Editor.log('[CDP Log] ✓ CDP debugger 附加成功，使用 Runtime.consoleAPICalled 监听日志');
+                if (!silent) Editor.log('[CDP Log] ✓ CDP 会话就绪，使用 Runtime.consoleAPICalled 监听日志');
             } catch (e: any) {
                 // CDP 附加失败（如 DevTools 已占用），降级到注入方案
                 if (!silent) Editor.log(`[CDP Log] Debugger 附加失败 (${e.message})，降级到注入方案`);

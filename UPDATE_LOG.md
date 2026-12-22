@@ -1,5 +1,94 @@
 # 更新日志 (Update Log)
 
+## [Unreleased] - 2026-12-08（只记点击）
+
+### 🖱 默认不再采集后台调用：只记录用户点击触发的链
+
+- **问题**：即使 UI 默认隐藏，后台定时器/其它功能的调用仍然被采集，数据量大、还可能出现误归属到点击的噪声。
+- **调整**：
+  - 仪表新增 `clickOnly`（默认开启）：在根调用处判定 `trigger`，**没有点击归属的调用整段不记录、不压栈**；其子调用同样不会产生数据。
+  - 点击归属窗口内（pointerdown/up 后 ~150ms）的根调用、以及通过 `setTimeout/setInterval`、Cocos `Scheduler`、`UIManager.OpenUI`、`NET.send→onMessage`、同一对象回调补链进来的调用都带 `trigger`，正常记录。
+  - 表查询 / 业务网络同样只在有点击归属时记录。
+  - 面板参数区新增「只记点击」（默认勾选），取消后恢复"记录全部 + 后台分组"的旧行为；详情里的「只看点击」可二次过滤。
+- **验证**：`npm run check:instrument` 9/9（新增：点击窗口内记录、无归属不记录）；`npm run check:links` 6/6；`npm run check:recorder` 13/13；构建通过。
+
+## [Unreleased] - 2026-12-08（按点击归组）
+
+### 🖱 调用链默认只显示"点击触发"的链
+
+- **问题**：录一段操作会把后台定时器/其它功能的调用全列出来，噪声大；需求是"点一下界面，只看这次点击触发出来的链"。
+- **调整**：
+  - 页面 `pointerdown/pointerup` 记 `clickId` 并开 ~150ms 归属窗口；窗口内的根调用标记 `trigger=clickId`，其同步子调用与后补链（OpenUI / NET / 同对象回调）继承同一 trigger。
+  - 面板默认按点击分组：组头 `🖱 点击 HH:mm:ss · N 条触发链`，组内从处理器（如 `BuildingItem.OnClick`）开始画调用树；取消「只看点击」可看后台/未归属调用。
+  - 顶部点击标记用于切到某一次点击；搜索/模块过滤仍保留祖先与下游。
+- **验证**：`npm run check:links` 6/6（新增点击归属、setTimeout、Scheduler 补链与 unschedule 断言）；`check:instrument` 7/7；`check:recorder` 13/13；构建通过。
+- **限制**：归属窗口 ~150ms；由定时器延迟调用到不同对象/模块函数、且没有 OpenUI/网络/同对象桥接的，会落在「后台」组，需要取消「只看点击」查看。
+
+## [Unreleased] - 2026-12-08（调用链连线）
+
+### 🔗 点击录制：跨异步把调用链接成一张"关系树"
+
+- **问题**：原来只按同步调用栈父子连，`UIManager.OpenUI` 异步打开界面后，`ProcessingFacilityPop.onShow` 会变成另一条根链；网络回包也与请求脱节。结果只能看到"零散的函数列表"，不是"从 OnClick 到弹窗到网络"的链。
+- **调整**：
+  - `UIManager.OpenUI` 打点记录"打开目标 + 当前调用帧"；目标界面自己的首个根调用（`onShow/onLoad/...`）自动挂回 OpenUI。
+  - `NET.send` 记录协议 id 与调用帧；`NetReciver.onMessage` 按协议 id 队列找回对应请求，`请求 → 回包 → 回包处理函数`连成一条链。
+  - 同一组件/单例在 3s 内的异步回调（tween/定时器/延迟回调）会挂回该对象上一条调用（同名方法跳过，避免连续点击串链）。
+  - 面板左列改为**带连线的树**（`├─`/`└─`），搜索/模块过滤自动保留**祖先链 + 匹配节点 + 下游分支**：搜 `ProcessingFacilityPop` 会从 `BuildingItem.OnClick` 一直显示到 `openMainBuildingUpgradePopAfterMove → UIManager.OpenUI → ProcessingFacilityPop.onShow → 网络请求/回包处理`。
+- **验证**：`npm run build` 通过；`npm run check:instrument` 7/7；新增 `npm run check:links` 2/2（异步 UI 打开补链、请求→回包补链）；`npm run check:recorder` 13/13。
+
+## [Unreleased] - 2026-12-08（点击录制重做）
+
+### 🖱 点击录制 = 持续"操作录制"：函数调用（入参/返回值）+ 配置表 + 网络 三列回看
+
+- **问题**：原「点击录制」是"每次点击一个检查点 + 截图 + 采样调用树"，不是需求要的形态——需求是"点开始 → 随便操作 → 点停止"，回看这期间**项目代码**的函数调用链（含入参/返回值）、用了哪些配置表（条件/结果）、发了收了哪些网络数据。
+- **方案**：
+  - 新增 `src/probe/instrument.ts`：早期接管 quick-compiler `registerModule` 收集工程模块；录制时把类原型方法/静态方法包一层透明代理（序列化入参、计时、序列化返回值，原样调用），`TableManager` 查询方法、`NET.send`、`NetReciver.onMessage` 单独打点；默认跳过 `update/lateUpdate/fixedUpdate/render` 等热方法；有深度/长度/频率上限；卸载时整体还原原方法。
+  - 批量数据经 `preload.sendRecordBatch` 直发主进程（面板镜像兜底），主进程写 `calls.jsonl.gz` / `tables.jsonl.gz` / `netbiz.jsonl.gz`。
+  - 「点击录制」改为**持续录制**：不再做快照、不做检查点、不做 CPU 采样；点击只作为时间标记，用于"只看该点击之后"。
+  - 结果详情新增三列视图：左调用链（入参/返回值/异常 + 模块过滤 + 搜索 + 点击标记过滤）、中配置表查询、右网络收发；网络无业务打点时回退 CDP 原始 WS 帧。
+  - 面板参数区新增「含热方法」「模块过滤」，列表展示函数/表/网络计数。
+- **验证**：`npm run build` 通过；`npm run check:recorder` 13/13；新增 `npm run check:instrument` 6/6（入参/返回值、热方法跳过、异常透传、表查询、网络收发、卸载还原）。
+
+## [Unreleased] - 2026-12-08（调用链口径）
+
+### 🎬 调用链只保留项目代码函数（剔除引擎帧）
+
+- **问题**：CPU profile 的树里混着 `mainLoop` / `cc.*` 等引擎帧，看项目逻辑时全是噪声；需求只要"项目代码里的函数触发与函数链"。
+- **调整**：
+  - 新增 `isProjectFrame()`（只认 `preview-scripts/`、`__qc_bundle__`、`quick-scripts`、`assets/*.js`、`subpackages/`），引擎脚本一律不算。
+  - 新增 `buildProjectTree()`：每个采样先摘出栈里的项目帧，**引擎帧全部丢弃并折叠**；最内层项目帧拿走该段耗时（self，含其下方引擎耗时），链上每个项目帧累计 inclusive；最内层项目帧切换记一次 `entries`（触发次数，采样估算）；整栈无项目帧的时间记 `engineUs`（引擎独占）。
+  - 点击检查点、会话整场树、分段函数表、对比里的函数表全部改用项目口径；`ProfileMerger` 增加 `addProject()` 直接按调用路径合并。
+  - 面板：去掉「仅游戏代码」开关（默认就是），新增「触发次数」列、「引擎独占」统计、「调用链树 / 函数汇总」切换、每段函数表展开。
+- **验证**：`npm run build` 通过；`node scripts/check-recorder.js` 13/13（新增 `isProjectFrame`、`buildProjectTree` 断言：引擎帧被剔除、inclusive/self/entries/engineUs 正确）。
+
+## [Unreleased] - 2026-12-08（调整）
+
+### 🎬 录制：整场调用链 + 截图默认关闭
+
+- **问题**：原实现只有点击检查点有调用树，时间/网络录制结束后看不到"整场录制的调用链"；而需求只关心数据与调用链，不关心截图。
+- **调整**：
+  - 三类录制都从开始就持续采 CPU：默认每 5s 轮转一段 profile，**合并成一棵整场调用树**（`ProfileMerger`，按调用路径合并，避免单段无限增长）；时间/网络录制额外保留每段 top 函数作为「分段调用链」时间轴。
+  - 会话级详情新增「调用树」页签（整场树 + 分段列表）；点击录制会话的整场树由各检查点窗口合并而来，标记 `sampleKind` 区分"仅检查点窗口 / 整场连续"。
+  - 点击检查点仍保留各自的精确裁剪调用树；会话详情改用条件页签（没有数据的页签不显示）。
+  - **截图默认关闭**：`captureShots=false`、`armedShotMs=0`，检查点不再抓前后图，时间录制不再抓关键帧；需要时在参数区勾选「记录截图」。
+  - `profile.session.json` 在停止时写入（>512KB 自动 gzip），详情读取兼容 gz。
+- **验证**：`npm run build` 通过；`node scripts/check-recorder.js` 11/11（新增 ProfileMerger 多段合并断言）；三个面板组件模板预编译通过。
+
+## [Unreleased] - 2026-12-08
+
+### 🎬 新增「录制」分页：点击 / 时间 / 网络三类操作录制
+
+- **新增 Tab**：位于「渲染诊断」与「Cocos信息」之间（id 7）。排序存档升到 `mcp-inspector-tabs-order-v2`，老存档缺 id 7 时自动插到「渲染诊断」后面，而不是被追加到末尾。
+- **采集架构（混合）**：主进程复用预览 webview 的 CDP 会话（`src/cdp-session.ts`，日志监听改为共用）做 `Profiler`（CPU 采样）/ `Network`（WS 帧）/ `capturePage`（截图）；页面探针 `__mcpRecord` 只做只读快照与被动监听，不 patch 引擎/业务原型。
+- **点击录制**：armed 后在 `pointerdown` 捕获阶段同步拍"前"完整快照（需求方确认接受点击卡顿，实测耗时上报、超预算自动降级局部快照），每次点击生成一个检查点；`L1`（位置/激活/透明度）+ `L2`（Label/opacity/Sprite 等属性）双签名判定连锁结束（默认静默 500ms、上限 10s）；`Profiler` 从 armed 起持续采样，用 `console.debug` 时间戳把 profile 裁剪到 `[点击, 结束]` 并重挂根到首个游戏函数。
+- **时间录制**：主进程轮询指标 + 变化流 + 网络帧 + 关键帧截图（2s，最多 60 张），触顶（10 分钟/500MB）自动收尾。
+- **网络录制**：CDP `Network` 收全部 WS 帧，解析包体 `c` 做协议 id 过滤（支持 `*`/逗号/区间/`req:`/`res:`），按 `o` 配对收发时延；默认把网络帧与状态变化流按时间窗关联。
+- **CDP 被 VSCode 占用**：面板弹确认框；取消不产生任何记录，确认则调 `cdp-webview-bridge` 新增的 `POST /control/detach-clients` 断开 VSCode（老版本桥退化为结束桥进程并自动重启），录制结束后提示重新 F5，不自动恢复。
+- **结果落盘**：`~/Documents/mcp-inspector-recordings/`（会话 → 检查点两级目录，录制中流式写 `.part`，停止后异步 gzip，不用 `gzipSync` 卡主进程）；列表标注数据体积、堆增量与检查点快照耗时，支持按会话/检查点删除、打开目录、同类型同层级两两对比。
+- **详情**：调用树（仅游戏代码过滤）、状态差异（前/后快照 + 差异表）、网络包表、前后截图、时间轴指标/变化流，可导出 `.cpuprofile`。
+- **离线自检**：新增 `npm run check:recorder`（差分/裁剪/重挂根/协议过滤/包聚合，10 条断言）。
+- **验证**：`npm run build` 通过（tsc + esbuild）；`node scripts/check-recorder.js` 10/10；`node --check scripts/cdp-webview-bridge.js` 通过。面板与预览的运行时行为需在 Cocos 里重载扩展后手工验证（见 README「录制」一节的验收清单）。
+
 ## [Unreleased] - 2026-12-02
 
 ### ⚡ 调试 attach 秒连：代理常驻 + 链路体检 + 去掉 preLaunchTask (Instant Attach)

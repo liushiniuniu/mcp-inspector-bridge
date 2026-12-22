@@ -130,6 +130,25 @@ window.addEventListener('DOMContentLoaded', () => {
                         if (targetWin === window) ipcRenderer.sendToHost('node-picker-selected', uuid);
                         else window.postMessage({ __mcp_ipc_proxy: true, channel: 'node-picker-selected', args: [uuid] }, '*');
                     },
+                    /**
+                     * 录制事件：点击标记同时直发主进程（低延迟，用于 CPU 采样时间锚点）
+                     * 与面板（UI 镜像）。主进程会按 eventId 去重。
+                     */
+                    sendRecordEvent: (payload: any) => {
+                        try { ipcRenderer.send('mcp-inspector-bridge:record-event', payload); } catch (e) { }
+                        if (targetWin === window) ipcRenderer.sendToHost('record-event', payload);
+                        else window.postMessage({ __mcp_ipc_proxy: true, channel: 'record-event', args: [payload] }, '*');
+                    },
+                    sendRecordStatus: (payload: any) => {
+                        if (targetWin === window) ipcRenderer.sendToHost('record-status', payload);
+                        else window.postMessage({ __mcp_ipc_proxy: true, channel: 'record-status', args: [payload] }, '*');
+                    },
+                    /** 仪表批量数据（函数调用/表查询/业务网络）：直发主进程 + 面板兜底 */
+                    sendRecordBatch: (payload: any) => {
+                        try { ipcRenderer.send('mcp-inspector-bridge:record-batch', payload); } catch (e) { }
+                        if (targetWin === window) ipcRenderer.sendToHost('record-batch', payload);
+                        else window.postMessage({ __mcp_ipc_proxy: true, channel: 'record-batch', args: [payload] }, '*');
+                    },
                     sendClearSelection: () => {
                         if (targetWin === window) ipcRenderer.sendToHost('clear-selection');
                         else window.postMessage({ __mcp_ipc_proxy: true, channel: 'clear-selection', args: [] }, '*');
@@ -294,5 +313,17 @@ window.addEventListener('DOMContentLoaded', () => {
         } else if (data.action === 'stop') {
             stopRecording();
         }
+    });
+
+    // ===== 10. 录制分页：把面板命令转给页面探针 __mcpRecord =====
+    ipcRenderer.on('record-cmd', (_event: any, args: any) => {
+        try {
+            const rec = (window as any).__mcpRecord;
+            if (!rec) return;
+            const action = (args && args.action) || args;
+            if (action === 'arm' || action === 'disarm' || action === 'uninstall') {
+                rec.handleCommand(action, args && args.options);
+            }
+        } catch (e) { }
     });
 });

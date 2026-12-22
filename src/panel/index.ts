@@ -11,11 +11,13 @@ const { FrameTimeline } = require('./components/FrameTimeline');
 const { MemoryTimeline } = require('./components/MemoryTimeline');
 const { ShaderTextureDetail } = require('./components/ShaderTextureDetail');
 const { useScriptSystem } = require('./composables/useScriptSystem');
+const { RecorderPanel } = require('./components/RecorderPanel');
 
 // 模块级引用，供 messages handlers 访问
 let _scriptSystem: any = null;
 let _refreshGameFn: (() => void) | null = null;
 let _gameViewSystem: any = null;
+let _devToolsSystem: any = null;
 
 const templateRaw = fs.readFileSync(path.join(__dirname, '../../src/panel/index.html'), 'utf-8');
 const preloadUrlResolved = 'file:///' + Editor.url('packages://mcp-inspector-bridge/dist/preload.js').replace(/\\/g, '/');
@@ -50,7 +52,7 @@ module.exports = Editor.Panel.extend({
 
         try {
             const app = createApp({
-                components: { NodeTree, 'node-inspector': NodeInspector, 'render-debugger': RenderDebugger, 'script-manager': ScriptManager, 'frame-timeline': FrameTimeline, 'memory-timeline': MemoryTimeline, 'shader-texture-detail': ShaderTextureDetail },
+                components: { NodeTree, 'node-inspector': NodeInspector, 'render-debugger': RenderDebugger, 'script-manager': ScriptManager, 'frame-timeline': FrameTimeline, 'memory-timeline': MemoryTimeline, 'shader-texture-detail': ShaderTextureDetail, 'recorder-panel': RecorderPanel },
                 setup() {
                     const activeTab = ref(0);
                     const activeSettingSubTab = ref('appearance' as 'appearance' | 'network-mcp' | 'media-res' | 'logs-diag');
@@ -197,6 +199,7 @@ module.exports = Editor.Panel.extend({
                 );
 
                 const devToolsSystem = useDevTools(globalState, gameView, devtoolsView, activeTab, layoutSystem.rightPanelWidth);
+                _devToolsSystem = devToolsSystem;
 
                 // --- 预览区空白处按 R 刷新游戏视图（不抢游戏画布内的按键） ---
                 const previewHotkey = usePreviewHotkey(wrapMount, () => gameViewSystem.refreshGame());
@@ -1302,6 +1305,16 @@ mcp.log('脚本已加载');
             wv.executeJavaScript(code)
               .then((r:any) => { if(event.reply) event.reply(null, typeof r === 'string' ? JSON.parse(r) : r); })
               .catch((e:any) => { if(event.reply) event.reply(null, { error: e.message }); });
+        },
+        // ---------------- 录制分页（点击 / 时间 / 网络） ----------------
+        'recorder-state'(event: any, payload: any) {
+            try { require('./recorder-client').applyState(payload); } catch (e) { }
+        },
+        'recorder-toast'(event: any, payload: any) {
+            try { require('./recorder-client').toast(payload && payload.kind || 'ok', payload && payload.text || ''); } catch (e) { }
+        },
+        'recorder-close-devtools'(event: any) {
+            try { if (_devToolsSystem && typeof _devToolsSystem.detachDevTools === 'function') _devToolsSystem.detachDevTools(); } catch (e) { }
         },
         'scene-status-changed'(event: any, payload: any) {
             window.dispatchEvent(new CustomEvent('scene-status-changed', { detail: payload }));

@@ -862,6 +862,23 @@ export function useGameView(
                     if (nt && typeof nt.selectedId !== 'undefined') {
                         nt.selectedId = '';
                     }
+                } else if (event.channel === 'record-event') {
+                    // 点击标记的兜底转发：主进程直连通道不可用时仍能收到
+                    try {
+                        const p = event.args && event.args[0];
+                        if (p && p.kind === 'pointer' && p.phase === 'down' && p.eventId) {
+                            if (typeof Editor !== 'undefined') {
+                                Editor.Ipc.sendToMain('mcp-inspector-bridge:recorder-page-event', p);
+                            }
+                        }
+                    } catch (e) { }
+                } else if (event.channel === 'record-batch') {
+                    try {
+                        const b = event.args && event.args[0];
+                        if (b && b.batchId && typeof Editor !== 'undefined') {
+                            Editor.Ipc.sendToMain('mcp-inspector-bridge:recorder-page-batch', b);
+                        }
+                    } catch (e) { }
                 } else if (event.channel === 'record-status-changed') {
                     isRecording.value = !!event.args[0]?.recording;
                 } else if (event.channel === 'record-log') {

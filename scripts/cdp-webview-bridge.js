@@ -364,6 +364,7 @@ const server = http.createServer(async (req, res) => {
       'bridge.editorReachable': editorReachable === true,
       'bridge.targetCount': targetList.length,
       'bridge.editorError': editorReachable === false ? lastEditorError : '',
+      'bridge.clients': clientSockets.size,
     });
     return;
   }
@@ -378,11 +379,37 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // 录制分页的"抢占"控制面：查询下游客户端数 / 一次性断开全部下游客户端
+  if (url.startsWith('/control/status')) {
+    json({
+      clients: clientSockets.size,
+      editorReachable: editorReachable === true,
+      targets: targetList.length,
+    });
+    return;
+  }
+  if (url.startsWith('/control/detach-clients')) {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'text/plain' });
+      res.end('POST only');
+      return;
+    }
+    let closed = 0;
+    for (const c of clientSockets) {
+      try { if (c.readyState === 1) { c.close(); closed++; } } catch (err) { }
+    }
+    // 稍等一个 tick，让 dispose 把上游会话也关掉
+    setTimeout(() => json({ closed }), 50);
+    return;
+  }
+
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('cdp-webview-bridge: use /json/version or /json/list\n');
 });
 
 const wss = new WebSocketServer({ noServer: true });
+/** 当前下游 CDP 客户端（VSCode / 其它工具），供 /control/* 使用 */
+const clientSockets = new Set();
 
 server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -429,6 +456,8 @@ wss.on('connection', (ws, req) => {
   }
 
   const send = (text) => { if (ws.readyState === 1) ws.send(text); };
+  clientSockets.add(ws);
+  ws.on('close', () => { clientSockets.delete(ws); });
   const bridge = createClientBridge(send);
   ws.on('message', (raw) => { try { bridge.onClientMessage(raw); } catch (err) { log('处理客户端消息异常:', err && err.stack || err); } });
   ws.on('close', () => { log('客户端断开'); bridge.dispose(); });

@@ -6,17 +6,21 @@ export function useTabs() {
         { id: 1, name: '开发者工具', icon: '🛠' },
         { id: 4, name: '性能分析', icon: '💡' },
         { id: 5, name: '渲染诊断', icon: '🔮' },
+        { id: 7, name: '录制', icon: '🎬' },
         { id: 2, name: 'Cocos信息', icon: 'ℹ️' },
         { id: 3, name: '扩展', icon: '🔌' },
         { id: 6, name: '设置', icon: '⚙️' }
     ];
+    /** 排序存档 key：v2 起录制分页需要一次迁移（老存档里没有 id 7） */
+    const TABS_ORDER_KEY = 'mcp-inspector-tabs-order-v2';
 
     const loadTabsOrder = () => {
         try {
-            let saved = window.localStorage.getItem('mcp-inspector-tabs-order');
+            let saved = window.localStorage.getItem(TABS_ORDER_KEY);
             if (saved) {
-                const savedIds = JSON.parse(saved);
+                const savedIdsRaw = JSON.parse(saved);
                 const finalTabs = [];
+                const savedIds: number[] = Array.isArray(savedIdsRaw) ? savedIdsRaw : [];
                 const availableIds = new Set(baseTabsTemplate.map(t => t.id));
                 for (let sid of savedIds) {
                     let found = baseTabsTemplate.find(t => t.id === sid);
@@ -28,6 +32,17 @@ export function useTabs() {
                 for (let missingId of availableIds) {
                     let found = baseTabsTemplate.find(t => t.id === missingId);
                     if (found) finalTabs.push(found);
+                }
+                // 迁移：老存档根本没有 id 7（录制）时，把它插到「渲染诊断」(5) 后面，
+                // 而不是被"缺失补齐"追加到末尾。用户手动拖过的存档（含 7）保持原样。
+                if (savedIds.indexOf(7) === -1) {
+                    const recTab = baseTabsTemplate.find(t => t.id === 7);
+                    if (recTab) {
+                        const cur = finalTabs.findIndex(t => t.id === 7);
+                        if (cur !== -1) finalTabs.splice(cur, 1);
+                        const pos = finalTabs.findIndex(t => t.id === 5);
+                        finalTabs.splice(pos === -1 ? finalTabs.length : pos + 1, 0, recTab);
+                    }
                 }
                 return finalTabs;
             }
@@ -88,7 +103,7 @@ export function useTabs() {
 
         try {
             const idList = tabsList.value.map((t: any) => t.id);
-            window.localStorage.setItem('mcp-inspector-tabs-order', JSON.stringify(idList));
+            window.localStorage.setItem(TABS_ORDER_KEY, JSON.stringify(idList));
         } catch (e) { }
         onDragEnd();
     };

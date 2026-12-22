@@ -1797,6 +1797,11 @@
                     @locate-node="onRenderDebuggerLocate"></render-debugger>
             </div>
 
+            <!-- Tab 7: 操作录制（点击 / 时间 / 网络） -->
+            <div v-show="activeTab === 7" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #1a1a1a; overflow: hidden;">
+                <recorder-panel></recorder-panel>
+            </div>
+
             <!-- Tab 6: 偏好设置 (Two-Column Sidebar Layout) -->
             <div v-show="activeTab === 6" class="setting-container">
                 <!-- 左侧侧边栏导航 -->
